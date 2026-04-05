@@ -195,45 +195,108 @@ class GA:
         return RNG.random() < GA.CROSS_PROBABLY
 
     @staticmethod
-    def cross(father: FSG, mother: FSG, data: Any) -> FSG:
-        choose = RNG.randrange(3)
-        if choose == 0:
-            return GA.cross_factory(father, mother)
-        if choose == 1:
-            return GA.cross_job(father, mother, data)
-        return GA.cross_machine(father, mother)
+    def critical_factory_index(fsg: FSG) -> int:
+        if not fsg.fitness_arr:
+            return 0
+        critical = 0
+        best = fsg.fitness_arr[0]
+        for i, value in enumerate(fsg.fitness_arr[1:], 1):
+            if value > best:
+                best = value
+                critical = i
+        return critical
 
     @staticmethod
-    def cross_factory(father: FSG, mother: FSG) -> FSG:
+    def _choose_critical_segment(
+        num: int,
+        validator,
+        max_try: int = 80,
+    ) -> list[int]:
+        if num <= 1:
+            return [0, 0]
+        for _ in range(max_try):
+            point = GA.choose_two_point(num)
+            if validator(point[0], point[1]):
+                return point
+        return GA.choose_two_point(num)
+
+    @staticmethod
+    def cross(father: FSG, mother: FSG, data: Any) -> FSG:
+        father_critical = GA.critical_factory_index(father)
+        mother_critical = GA.critical_factory_index(mother)
+        choose = RNG.randrange(3)
+        if choose == 0:
+            return GA.cross_factory(father, mother, father_critical, mother_critical)
+        if choose == 1:
+            return GA.cross_job(father, mother, data, father_critical, mother_critical)
+        return GA.cross_machine(father, mother, father_critical, mother_critical)
+
+    @staticmethod
+    def cross_factory(father: FSG, mother: FSG, father_critical: int, mother_critical: int) -> FSG:
         offspring = father.clone()
         offspring_factory = offspring.factory_arr
         mother_factory = mother.factory_arr
-        cross_point = GA.choose_two_point(len(offspring_factory))
+        def contains_critical(start: int, end: int) -> bool:
+            for i in range(start, end + 1):
+                if father.factory_arr[i] == father_critical or mother.factory_arr[i] == mother_critical:
+                    return True
+            return False
+
+        cross_point = GA._choose_critical_segment(len(offspring_factory), contains_critical)
         for i in range(cross_point[0], cross_point[1] + 1):
             offspring_factory[i] = mother_factory[i]
         return offspring
 
     @staticmethod
-    def cross_job(father: FSG, mother: FSG, data: Any) -> FSG:
+    def cross_job(father: FSG, mother: FSG, data: Any, father_critical: int, mother_critical: int) -> FSG:
         offspring = father.clone()
         off_job_arr = offspring.job_arr
-        group = GA.assign_job_two_group(data.job_count)
-        mother_job_arr = mother.job_arr
-        remain_mother_stack: list[int] = []
-        for job in mother_job_arr:
-            if job in group[1]:
-                remain_mother_stack.append(job)
+
+        critical_jobs = set()
+        for job in range(data.job_count):
+            if father.factory_arr[job] == father_critical or mother.factory_arr[job] == mother_critical:
+                critical_jobs.add(job)
+        if not critical_jobs:
+            return offspring
+
+        job_set_1: set[int] = set()
+        job_set_2: set[int] = set()
+        for job in sorted(critical_jobs):
+            if RNG.randrange(2) == 0:
+                job_set_1.add(job)
+            else:
+                job_set_2.add(job)
+        if not job_set_1:
+            chosen = RNG.choice(tuple(critical_jobs))
+            job_set_1.add(chosen)
+            job_set_2.discard(chosen)
+        if not job_set_2:
+            remainder = [job for job in critical_jobs if job not in job_set_1]
+            if remainder:
+                chosen = RNG.choice(remainder)
+                job_set_2.add(chosen)
+                job_set_1.discard(chosen)
+
+        remain_mother_stack = [job for job in mother.job_arr if job in job_set_2]
+        stack_index = 0
         for i, job in enumerate(off_job_arr):
-            if job in group[1]:
-                off_job_arr[i] = remain_mother_stack.pop(0)
+            if job in job_set_2 and stack_index < len(remain_mother_stack):
+                off_job_arr[i] = remain_mother_stack[stack_index]
+                stack_index += 1
         return offspring
 
     @staticmethod
-    def cross_machine(father: FSG, mother: FSG) -> FSG:
+    def cross_machine(father: FSG, mother: FSG, father_critical: int, mother_critical: int) -> FSG:
         offspring = father.clone()
         off_machine_index_arr = offspring.machine_index_arr
         mother_machine_index_arr = mother.machine_index_arr
-        cross_point = GA.choose_two_point(len(off_machine_index_arr))
+        def contains_critical_job(start: int, end: int) -> bool:
+            for job in range(start, end + 1):
+                if father.factory_arr[job] == father_critical or mother.factory_arr[job] == mother_critical:
+                    return True
+            return False
+
+        cross_point = GA._choose_critical_segment(len(off_machine_index_arr), contains_critical_job)
         for i in range(cross_point[0], cross_point[1] + 1):
             if len(off_machine_index_arr[i]) >= 0:
                 off_machine_index_arr[i][:] = mother_machine_index_arr[i][:]
@@ -271,20 +334,25 @@ class GA:
 
     @staticmethod
     def mutate(fsg: FSG, data: Any) -> None:
+        critical_factory = GA.critical_factory_index(fsg)
         choose = RNG.randrange(3)
         if choose == 0:
-            GA.mutate_factory(fsg, data)
+            GA.mutate_factory(fsg, data, critical_factory)
         elif choose == 1:
-            GA.mutate_job(fsg, data)
+            GA.mutate_job(fsg, data, critical_factory)
         else:
-            GA.mutate_machine(fsg, data)
+            GA.mutate_machine(fsg, data, critical_factory)
 
     @staticmethod
-    def mutate_factory(fsg: FSG, data: Any) -> None:
+    def mutate_factory(fsg: FSG, data: Any, critical_factory: int) -> None:
         if data.factory_count <= 1:
             return
         factory_arr = fsg.factory_arr
-        choose_job = RNG.randrange(len(factory_arr))
+        critical_jobs = [job for job, factory in enumerate(factory_arr) if factory == critical_factory]
+        if critical_jobs:
+            choose_job = critical_jobs[RNG.randrange(len(critical_jobs))]
+        else:
+            choose_job = RNG.randrange(len(factory_arr))
         initial_factory = factory_arr[choose_job]
         new_factory = initial_factory
         while new_factory == initial_factory:
@@ -292,22 +360,21 @@ class GA:
         factory_arr[choose_job] = new_factory
 
     @staticmethod
-    def mutate_job(fsg: FSG, data: Any) -> None:
+    def mutate_job(fsg: FSG, data: Any, critical_factory: int) -> None:
         job_arr = fsg.job_arr
-        job_to_factory_list = GA.job_to_factory(fsg, data)
-        job_bigger_two = GA.job_big2_factory(job_to_factory_list)
-        if not job_bigger_two:
+        jobs = [job for job, factory in enumerate(fsg.factory_arr) if factory == critical_factory]
+        if len(jobs) < 2:
             return
-        factory_index = RNG.randrange(len(job_bigger_two))
-        choose_factory = job_bigger_two[factory_index]
-        jobs = job_to_factory_list[choose_factory]
         choosed_two_job = GA.choose_two_job(jobs)
         GA.change_job_order(job_arr, choosed_two_job)
 
     @staticmethod
-    def mutate_machine(fsg: FSG, data: Any) -> None:
+    def mutate_machine(fsg: FSG, data: Any, critical_factory: int) -> None:
         machine_index_arr = fsg.machine_index_arr
-        for job in range(len(machine_index_arr)):
+        critical_jobs = [job for job, factory in enumerate(fsg.factory_arr) if factory == critical_factory]
+        for job in critical_jobs:
+            if not machine_index_arr[job]:
+                continue
             op = RNG.randrange(len(machine_index_arr[job]))
             if len(data.process_machine[job][op]) != 1:
                 new_index = RNG.randrange(len(data.process_machine[job][op]))
@@ -366,53 +433,53 @@ class GA:
             factory_arr = fsg.factory_arr
             job_arr = fsg.job_arr
             machine_index_arr = fsg.machine_index_arr
+            critical_factory = GA.critical_factory_index(fsg)
 
             job_list_of_factory = [[] for _ in range(data.factory_count)]
             for job in job_arr:
                 factory = factory_arr[job]
                 job_list_of_factory[factory].append(job)
 
-            chroms: list[Chrom] = [None for _ in range(data.factory_count)]  # type: ignore[list-item]
-            for j in range(data.factory_count):
-                job_list = job_list_of_factory[j]
-                code = list(job_list)
-                cloned_machine_index_arr = copy_2d_arr(machine_index_arr)
-                if trace_tabu_brief:
-                    GA._tabu_trace(
-                        True,
-                        f"[TABU-BRIEF][gen={generation}][ind={selected_index}][factory={j}] "
-                        f"dispatch: codeLen={len(code)}, uniqueJobs={len(set(code))}",
-                    )
-                chroms[j] = GA.tabu_search_chrom(
-                    Chrom(code, cloned_machine_index_arr, data),
-                    data,
-                    trace_tabu=trace_tabu,
-                    trace_tabu_every=trace_tabu_every,
-                    trace_tabu_brief=trace_tabu_brief,
-                    trace_tabu_brief_every=trace_tabu_brief_every,
-                    generation=generation,
-                    selected_index=selected_index,
-                    factory_index=j,
-                    assert_chains=assert_chains,
+            critical_code = list(job_list_of_factory[critical_factory])
+            cloned_machine_index_arr = copy_2d_arr(machine_index_arr)
+            if trace_tabu_brief:
+                GA._tabu_trace(
+                    True,
+                    f"[TABU-BRIEF][gen={generation}][ind={selected_index}][factory={critical_factory}] "
+                    f"dispatch: codeLen={len(critical_code)}, uniqueJobs={len(set(critical_code))}",
                 )
+            critical_chrom = GA.tabu_search_chrom(
+                Chrom(critical_code, cloned_machine_index_arr, data),
+                data,
+                trace_tabu=trace_tabu,
+                trace_tabu_every=trace_tabu_every,
+                trace_tabu_brief=trace_tabu_brief,
+                trace_tabu_brief_every=trace_tabu_brief_every,
+                generation=generation,
+                selected_index=selected_index,
+                factory_index=critical_factory,
+                assert_chains=assert_chains,
+            )
 
             new_job_arr = [0 for _ in range(data.total_operation)]
             start = 0
-            for chrom in chroms:
-                for job in chrom.code:
+            for factory_idx in range(data.factory_count):
+                code = critical_chrom.code if factory_idx == critical_factory else job_list_of_factory[factory_idx]
+                for job in code:
                     new_job_arr[start] = job
                     start += 1
             fsg.job_arr = new_job_arr
 
             new_machine_index_arr = copy_2d_arr(machine_index_arr)
-            for chrom in chroms:
-                job_set = set(chrom.code)
-                for job in job_set:
-                    for k in range(data.operation_count[job]):
-                        new_machine_index_arr[job][k] = chrom.machine_index_arr[job][k]
+            job_set = set(critical_chrom.code)
+            for job in job_set:
+                for k in range(data.operation_count[job]):
+                    new_machine_index_arr[job][k] = critical_chrom.machine_index_arr[job][k]
             fsg.machine_index_arr = new_machine_index_arr
 
-            fsg.fitness_arr = [chrom.fitness for chrom in chroms]
+            new_fitness_arr = fsg.fitness_arr.copy()
+            new_fitness_arr[critical_factory] = critical_chrom.fitness
+            fsg.fitness_arr = new_fitness_arr
 
     @staticmethod
     def tabu_search_chrom(

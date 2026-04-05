@@ -10,6 +10,29 @@ from .ga import GA
 from .population import get_best, initialize_pop
 from .utils import seed
 
+PAPER_LB_BY_INSTANCE: dict[str, int] = {
+    "la01": 413,
+    "la02": 394,
+    "la03": 349,
+    "la04": 369,
+    "la05": 380,
+    "la06": 413,
+    "la07": 376,
+    "la08": 369,
+    "la09": 382,
+    "la10": 443,
+    "la11": 413,
+    "la12": 408,
+    "la13": 382,
+    "la14": 443,
+    "la15": 378,
+    "la16": 717,
+    "la17": 646,
+    "la18": 663,
+    "la19": 617,
+    "la20": 756,
+}
+
 
 def _bar(value: int, total: int, width: int) -> str:
     if total <= 0:
@@ -87,14 +110,33 @@ def _summarize_individual(tag: str, fsg, data: Data, preview: int, width: int) -
         print(f"  F{factory} jobSeqPreview({len(show)}/{len(jobs)}): {show}")
 
 
+def infer_paper_lb(file_path: str | Path) -> int | None:
+    name = Path(file_path).stem.lower()
+    return PAPER_LB_BY_INSTANCE.get(name)
+
+
+def _resolve_profile_defaults(profile: str, pop_size: int) -> tuple[int, int, int, float, float]:
+    if profile == "lite":
+        return 3, max(1, pop_size // 4), 120, 0.9, 0.1
+    if profile == "full":
+        return 1, pop_size, 3000, 0.9, 0.1
+    # paper
+    return 1, pop_size, 4000, 0.8, 0.2
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="DFJSP GA-TS Python reproduction")
     parser.add_argument("--file", type=str, default=str(Path(__file__).resolve().parents[1] / "data" / "la01.txt"))
     parser.add_argument("--factory-count", type=int, default=3)
     parser.add_argument("--pop-size", type=int, default=40)
     parser.add_argument("--termination-times", type=int, default=30)
+    parser.add_argument("--max-iter", type=int, default=-1, help="maximum generations for paper profile")
+    parser.add_argument("--target-lb", type=float, default=-1, help="target lower bound for early stop in paper profile")
+    parser.add_argument("--disable-lb-stop", action="store_true", help="disable LB early-stop in paper profile")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--profile", choices=["lite", "full"], default="lite")
+    parser.add_argument("--profile", choices=["lite", "full", "paper"], default="lite")
+    parser.add_argument("--pc", type=float, default=-1, help="override crossover probability")
+    parser.add_argument("--pm", type=float, default=-1, help="override mutation probability")
     parser.add_argument("--tabu-every", type=int, default=-1, help="apply tabu search every N generations")
     parser.add_argument("--tabu-top-k", type=int, default=-1, help="apply tabu search to top-k individuals")
     parser.add_argument("--tabu-limit-max", type=int, default=-1, help="upper bound of tabu inner-loop rounds")
@@ -128,18 +170,24 @@ def main() -> None:
     seed(args.seed)
     data = Data(args.file, args.factory_count)
 
-    if args.profile == "lite":
-        default_tabu_every = 3
-        default_tabu_top_k = max(1, args.pop_size // 4)
-        default_tabu_limit_max = 120
-    else:
-        default_tabu_every = 1
-        default_tabu_top_k = args.pop_size
-        default_tabu_limit_max = 3000
+    default_tabu_every, default_tabu_top_k, default_tabu_limit_max, default_pc, default_pm = _resolve_profile_defaults(
+        args.profile,
+        args.pop_size,
+    )
 
     tabu_every = args.tabu_every if args.tabu_every > 0 else default_tabu_every
     tabu_top_k = args.tabu_top_k if args.tabu_top_k > 0 else default_tabu_top_k
     tabu_limit_max = args.tabu_limit_max if args.tabu_limit_max > 0 else default_tabu_limit_max
+    max_iter = args.max_iter if args.max_iter > 0 else (4000 if args.profile == "paper" else -1)
+    target_lb = args.target_lb if args.target_lb >= 0 else None
+    if args.profile == "paper" and target_lb is None and not args.disable_lb_stop:
+        inferred_lb = infer_paper_lb(args.file)
+        target_lb = float(inferred_lb) if inferred_lb is not None else None
+
+    pc = args.pc if args.pc > 0 else default_pc
+    pm = args.pm if args.pm > 0 else default_pm
+    GA.CROSS_PROBABLY = pc
+    GA.MUTATE_PROBABLY = pm
     GA.TABU_LIMIT_MAX = tabu_limit_max
 
     pop = initialize_pop(args.pop_size, data)
@@ -148,7 +196,9 @@ def main() -> None:
     print(f"globalBest: {global_best.fitness_arr}")
     print(
         f"profile: {args.profile}, tabuEvery: {tabu_every}, "
-        f"tabuTopK: {min(tabu_top_k, len(pop))}, tabuLimitMax: {GA.TABU_LIMIT_MAX}"
+        f"tabuTopK: {min(tabu_top_k, len(pop))}, tabuLimitMax: {GA.TABU_LIMIT_MAX}, "
+        f"pc: {GA.CROSS_PROBABLY}, pm: {GA.MUTATE_PROBABLY}, "
+        f"maxIter: {max_iter if max_iter > 0 else 'N/A'}, targetLB: {target_lb}"
     )
     if args.trace:
         _print_data_overview(data, args.trace_job_sample, args.trace_op_sample)
@@ -157,8 +207,21 @@ def main() -> None:
 
     best_not_change = 0
     gen = 0
+    stop_reason = ""
 
-    while best_not_change <= args.termination_times:
+    while True:
+        if args.profile == "paper":
+            if target_lb is not None and max(global_best.fitness_arr) <= target_lb:
+                stop_reason = f"lb-reached({target_lb})"
+                break
+            if max_iter > 0 and gen >= max_iter:
+                stop_reason = f"max-iter-reached({max_iter})"
+                break
+        else:
+            if best_not_change > args.termination_times:
+                stop_reason = f"termination-times-reached({args.termination_times})"
+                break
+
         if args.trace:
             print(f"gen{gen + 1} start")
 
@@ -208,6 +271,7 @@ def main() -> None:
             _summarize_population(pop, f"gen{gen}")
             _summarize_individual(f"gen{gen}", pop[0], data, args.trace_preview, args.trace_bar_width)
 
+    print(f"stopReason: {stop_reason}, totalGenerations: {gen}")
     print(f"bestFitness: {max(global_best.fitness_arr)}")
     print(f"factoryArr: {global_best.factory_arr}")
     print(f"jobArr: {global_best.job_arr}")

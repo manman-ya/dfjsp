@@ -1,0 +1,2 @@
+factory_count,instance,size,runs_done,best,mav,std,tav_s,lb,ub,best_minus_lb,lb_hit_rate
+2,la01,10x5,2,413.0,413.0,0.0,202.39091753959656,413.0,413.0,0.0,1.0
