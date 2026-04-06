@@ -52,8 +52,7 @@
 1. 在 `main.py` 增加 `--profile paper`。
 2. `paper` 默认参数：`PS=40, Pc=0.8, Pm=0.2, maxIter=4000`。
 3. 终止条件切换为：
-- 达到实例 LB 提前停止；或
-- 总迭代达到 `maxIter`。
+- 按总迭代跑到 `maxIter`（不启用 LB 提前停止）。
 4. 保留 `lite/full` 作为调试模式，不破坏已有用法。
 
 交付：

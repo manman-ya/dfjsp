@@ -12,7 +12,7 @@
 | Item | Paper Requirement | Current Stage Target | Status |
 |---|---|---|---|
 | Profile and defaults | PS=40, Pc=0.8, Pm=0.2, maxIter=4000 | same | In progress (implemented `paper` profile in `main.py`) |
-| Termination condition | LB reached or maxIter reached | same | In progress (implemented for `paper`) |
+| Termination condition | LB reached or maxIter reached | run to maxIter (no LB early stop) | Implemented in `paper` profile |
 | Benchmark scope | 69 instances | LA01-LA20 (20 instances) | Scoped down intentionally |
 | Independent runs | 10 runs per instance | same | Supported in `run_paper_benchmark.py` |
 

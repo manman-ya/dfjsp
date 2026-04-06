@@ -3,6 +3,7 @@
 ## 1. Environment
 ```powershell
 conda activate dfjsp-ga-ts
+python -m pip install matplotlib numpy
 ```
 
 ## 2. Run A-F Pipeline (No Code Modification Needed)
@@ -21,11 +22,13 @@ python scripts/run_paper_benchmark.py `
   --max-iter 4000 `
   --tabu-limit-max 4000 `
   --tabu-every 1 `
-  --use-lb-stop `
   --heartbeat-every 20 `
   --preview-rows 6 `
   --out-dir reports/paper_la20_benchmark
 ```
+
+说明：
+- 当前脚本按论文停止条件执行：达到实例 `LB` 或达到 `maxIter` 即结束单次 run。
 
 ## 3. Resume If Interrupted
 ```powershell
@@ -41,7 +44,6 @@ python scripts/run_paper_benchmark.py `
   --max-iter 4000 `
   --tabu-limit-max 4000 `
   --tabu-every 1 `
-  --use-lb-stop `
   --resume `
   --heartbeat-every 20 `
   --preview-rows 6 `
@@ -76,8 +78,11 @@ Get-Content reports/paper_la20_benchmark/progress_tail.csv -Tail 20
 
 ## 6. Final Outputs
 - `reports/paper_la20_benchmark/paper_benchmark_runs.csv`
+- `reports/paper_la20_benchmark/paper_benchmark_histories.jsonl`
 - `reports/paper_la20_benchmark/paper_benchmark_summary.csv`
 - `reports/paper_la20_benchmark/table5_la01_la20_reproduced.csv` and `.md`
 - `reports/paper_la20_benchmark/table6_la01_la20_reproduced.csv` and `.md`
 - `reports/paper_la20_benchmark/table7_la01_la20_reproduced.csv` and `.md`
 - `reports/paper_la20_benchmark/paper_comparison_report.md`
+- `reports/paper_la20_benchmark/plots/` (convergence + boxplot pngs)
+- `reports/paper_la20_benchmark/plots_index.md`

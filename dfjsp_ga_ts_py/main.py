@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from pathlib import Path
 from statistics import mean
 
@@ -9,29 +10,6 @@ from .decode import print_of_single_factory
 from .ga import GA
 from .population import get_best, initialize_pop
 from .utils import seed
-
-PAPER_LB_BY_INSTANCE: dict[str, int] = {
-    "la01": 413,
-    "la02": 394,
-    "la03": 349,
-    "la04": 369,
-    "la05": 380,
-    "la06": 413,
-    "la07": 376,
-    "la08": 369,
-    "la09": 382,
-    "la10": 443,
-    "la11": 413,
-    "la12": 408,
-    "la13": 382,
-    "la14": 443,
-    "la15": 378,
-    "la16": 717,
-    "la17": 646,
-    "la18": 663,
-    "la19": 617,
-    "la20": 756,
-}
 
 
 def _bar(value: int, total: int, width: int) -> str:
@@ -110,11 +88,6 @@ def _summarize_individual(tag: str, fsg, data: Data, preview: int, width: int) -
         print(f"  F{factory} jobSeqPreview({len(show)}/{len(jobs)}): {show}")
 
 
-def infer_paper_lb(file_path: str | Path) -> int | None:
-    name = Path(file_path).stem.lower()
-    return PAPER_LB_BY_INSTANCE.get(name)
-
-
 def _resolve_profile_defaults(profile: str, pop_size: int) -> tuple[int, int, int, float, float]:
     if profile == "lite":
         return 3, max(1, pop_size // 4), 120, 0.9, 0.1
@@ -124,6 +97,23 @@ def _resolve_profile_defaults(profile: str, pop_size: int) -> tuple[int, int, in
     return 1, pop_size, 4000, 0.8, 0.2
 
 
+def _load_lb_map(manifest_path: Path) -> dict[str, float]:
+    if not manifest_path.exists():
+        return {}
+    lb_map: dict[str, float] = {}
+    with manifest_path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            instance = row.get("instance", "").strip().lower()
+            if not instance:
+                continue
+            try:
+                lb_map[instance] = float(row["lb"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    return lb_map
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="DFJSP GA-TS Python reproduction")
     parser.add_argument("--file", type=str, default=str(Path(__file__).resolve().parents[1] / "data" / "la01.txt"))
@@ -131,8 +121,13 @@ def main() -> None:
     parser.add_argument("--pop-size", type=int, default=40)
     parser.add_argument("--termination-times", type=int, default=30)
     parser.add_argument("--max-iter", type=int, default=-1, help="maximum generations for paper profile")
-    parser.add_argument("--target-lb", type=float, default=-1, help="target lower bound for early stop in paper profile")
-    parser.add_argument("--disable-lb-stop", action="store_true", help="disable LB early-stop in paper profile")
+    parser.add_argument("--target-lb", type=float, default=-1, help="target LB for early stop in paper profile")
+    parser.add_argument(
+        "--lb-manifest",
+        type=str,
+        default=str(Path(__file__).resolve().parents[1] / "reports" / "benchmark_manifest_la20.csv"),
+        help="csv file that contains instance->lb mapping",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--profile", choices=["lite", "full", "paper"], default="lite")
     parser.add_argument("--pc", type=float, default=-1, help="override crossover probability")
@@ -180,9 +175,9 @@ def main() -> None:
     tabu_limit_max = args.tabu_limit_max if args.tabu_limit_max > 0 else default_tabu_limit_max
     max_iter = args.max_iter if args.max_iter > 0 else (4000 if args.profile == "paper" else -1)
     target_lb = args.target_lb if args.target_lb >= 0 else None
-    if args.profile == "paper" and target_lb is None and not args.disable_lb_stop:
-        inferred_lb = infer_paper_lb(args.file)
-        target_lb = float(inferred_lb) if inferred_lb is not None else None
+    if args.profile == "paper" and target_lb is None:
+        lb_map = _load_lb_map(Path(args.lb_manifest))
+        target_lb = lb_map.get(Path(args.file).stem.lower())
 
     pc = args.pc if args.pc > 0 else default_pc
     pm = args.pm if args.pm > 0 else default_pm

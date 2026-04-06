@@ -5,6 +5,7 @@ import csv
 import json
 import sys
 import time
+from collections import defaultdict
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -165,6 +166,25 @@ def append_run_row(path: Path, row: dict[str, Any]) -> None:
         writer.writerow(row)
 
 
+def append_history_row(path: Path, row: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def read_history_rows(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            rows.append(json.loads(line))
+    return rows
+
+
 def run_single(
     data_file: Path,
     factory_count: int,
@@ -185,6 +205,7 @@ def run_single(
 
         pop = initialize_pop(config.pop_size, data)
         global_best = get_best(pop).clone()
+        history: list[float] = [float(max(global_best.fitness_arr))]
 
         start = time.time()
         completed_iter = 0
@@ -200,8 +221,8 @@ def run_single(
                 global_best = new_best
 
             completed_iter = gen
-            current_best = float(max(global_best.fitness_arr))
-            if target_lb is not None and current_best <= target_lb:
+            history.append(float(max(global_best.fitness_arr)))
+            if target_lb is not None and float(max(global_best.fitness_arr)) <= target_lb:
                 break
         elapsed = time.time() - start
     finally:
@@ -213,6 +234,7 @@ def run_single(
         "best_fitness": float(max(global_best.fitness_arr)),
         "elapsed_s": float(elapsed),
         "iterations": int(completed_iter),
+        "history": history,
     }
 
 
@@ -331,6 +353,99 @@ def print_snapshot(run_rows: list[dict[str, Any]], completed: int, total: int, p
         )
 
 
+def _lazy_plot_imports():
+    try:
+        import matplotlib.pyplot as plt
+        import numpy as np
+        return plt, np
+    except Exception as exc:  # pragma: no cover
+        raise RuntimeError(
+            "Plotting dependencies missing. Please install: python -m pip install matplotlib numpy"
+        ) from exc
+
+
+def _pad_histories(histories: list[list[float]], np_module):
+    max_len = max(len(h) for h in histories)
+    arr = np_module.zeros((len(histories), max_len), dtype=float)
+    for i, history in enumerate(histories):
+        arr[i, : len(history)] = history
+        if len(history) < max_len:
+            arr[i, len(history) :] = history[-1]
+    return arr
+
+
+def plot_convergence(factory_count: int, instance: str, histories: list[list[float]], out_path: Path) -> None:
+    plt, np = _lazy_plot_imports()
+    padded = _pad_histories(histories, np)
+    x = np.arange(padded.shape[1])
+    mean_curve = padded.mean(axis=0)
+    best_idx = int(np.argmin(padded[:, -1]))
+
+    plt.figure(figsize=(10, 5))
+    for row in padded:
+        plt.plot(x, row, color="#b0b0b0", linewidth=0.8, alpha=0.35)
+    plt.plot(x, mean_curve, color="#d62728", linewidth=2.0, label="mean over runs")
+    plt.plot(x, padded[best_idx], color="#1f77b4", linewidth=2.0, label="best run")
+    plt.xlabel("Iteration")
+    plt.ylabel("Best Fitness (Makespan)")
+    plt.title(f"Convergence - f={factory_count}, {instance}")
+    plt.grid(alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_path, dpi=160)
+    plt.close()
+
+
+def plot_boxplot(factory_count: int, instance: str, values: list[float], out_path: Path) -> None:
+    plt, _ = _lazy_plot_imports()
+    plt.figure(figsize=(6, 5))
+    plt.boxplot(values, labels=[f"f={factory_count} {instance}"], patch_artist=True, boxprops={"facecolor": "#8ecae6"})
+    plt.ylabel("Best Fitness (Makespan)")
+    plt.title(f"Best Fitness Distribution - f={factory_count}, {instance}")
+    plt.grid(axis="y", alpha=0.3)
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_path, dpi=160)
+    plt.close()
+
+
+def generate_plots(run_rows: list[dict[str, Any]], history_rows: list[dict[str, Any]], out_dir: Path) -> list[str]:
+    grouped_values: dict[tuple[int, str], list[float]] = defaultdict(list)
+    for row in run_rows:
+        grouped_values[(int(row["factory_count"]), str(row["instance"]))].append(float(row["best_fitness"]))
+
+    grouped_histories: dict[tuple[int, str], list[list[float]]] = defaultdict(list)
+    for row in history_rows:
+        key = (int(row["factory_count"]), str(row["instance"]))
+        grouped_histories[key].append([float(x) for x in row["history"]])
+
+    plots_dir = out_dir / "plots"
+    generated: list[str] = []
+    for key in sorted(grouped_values.keys(), key=lambda x: (x[0], x[1])):
+        factory_count, instance = key
+        values = grouped_values[key]
+        boxplot_path = plots_dir / f"boxplot_f{factory_count}_{instance}.png"
+        plot_boxplot(factory_count, instance, values, boxplot_path)
+        generated.append(str(boxplot_path))
+
+        histories = grouped_histories.get(key, [])
+        if histories:
+            convergence_path = plots_dir / f"convergence_f{factory_count}_{instance}.png"
+            plot_convergence(factory_count, instance, histories, convergence_path)
+            generated.append(str(convergence_path))
+    return generated
+
+
+def write_plot_index(plot_paths: list[str], out_path: Path) -> None:
+    lines = ["# Plot Index", ""]
+    for p in plot_paths:
+        rel = Path(p).as_posix()
+        lines.append(f"- `{rel}`")
+    lines.append("")
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> None:
     global VERBOSE
     parser = argparse.ArgumentParser(description="Paper-style benchmark runner for LA01-LA20")
@@ -347,11 +462,11 @@ def main() -> None:
     parser.add_argument("--tabu-limit-max", type=int, default=4000)
     parser.add_argument("--tabu-every", type=int, default=1)
     parser.add_argument("--tabu-top-k", type=int, default=-1, help="-1 means whole population")
-    parser.add_argument("--use-lb-stop", action="store_true")
     parser.add_argument("--heartbeat-every", type=int, default=20, help="print snapshot every N finished tasks")
     parser.add_argument("--preview-rows", type=int, default=6, help="rows to preview in each snapshot")
     parser.add_argument("--resume", action="store_true", help="resume from existing run csv")
     parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "reports" / "paper_la20_benchmark")
+    parser.add_argument("--skip-plots", action="store_true", help="skip png plot generation")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
     VERBOSE = not args.quiet
@@ -367,9 +482,13 @@ def main() -> None:
         raise ValueError("No valid instances found. Check --instances or manifest file.")
 
     runs_path = out_dir / "paper_benchmark_runs.csv"
+    history_path = out_dir / "paper_benchmark_histories.jsonl"
     if not args.resume and runs_path.exists():
         runs_path.unlink()
+    if not args.resume and history_path.exists():
+        history_path.unlink()
     run_rows = read_runs_csv(runs_path) if args.resume else []
+    history_rows = read_history_rows(history_path) if args.resume else []
     existing_keys: set[tuple[int, str, int]] = set(
         (int(x["factory_count"]), str(x["instance"]), int(x["run_idx"])) for x in run_rows
     )
@@ -409,13 +528,12 @@ def main() -> None:
                     continue
 
                 seed_value = args.seed_base + (run_idx - 1)
-                target_lb = float(meta["lb"]) if args.use_lb_stop else None
                 result = run_single(
                     data_file=data_file,
                     factory_count=factory_count,
                     seed_value=seed_value,
                     config=config,
-                    target_lb=target_lb,
+                    target_lb=float(meta["lb"]),
                 )
 
                 run_row = {
@@ -432,6 +550,15 @@ def main() -> None:
                 }
                 append_run_row(runs_path, run_row)
                 run_rows.append(run_row)
+                history_row = {
+                    "factory_count": factory_count,
+                    "instance": instance,
+                    "run_idx": run_idx,
+                    "seed": seed_value,
+                    "history": result["history"],
+                }
+                append_history_row(history_path, history_row)
+                history_rows.append(history_row)
                 tail.append(run_row)
                 completed += 1
                 progress = (completed / total_tasks * 100.0) if total_tasks > 0 else 0.0
@@ -451,14 +578,23 @@ def main() -> None:
     write_tables(summary_rows, out_dir)
     write_comparison_report(summary_rows, out_dir / "paper_comparison_report.md")
     write_progress_artifacts(run_rows, total_tasks, completed, out_dir, tail)
+    if args.skip_plots:
+        log("[PLOT] skipped by --skip-plots")
+    else:
+        log("[PLOT] generating convergence/boxplot images ...")
+        plot_paths = generate_plots(run_rows, history_rows, out_dir)
+        write_plot_index(plot_paths, out_dir / "plots_index.md")
+        log(f"[PLOT] generated files: {len(plot_paths)}")
 
     log("[DONE] outputs:")
     log(f"  - {runs_path}")
+    log(f"  - {history_path}")
     log(f"  - {out_dir / 'paper_benchmark_summary.csv'}")
     log(f"  - {out_dir / 'table5_la01_la20_reproduced.csv'} / .md")
     log(f"  - {out_dir / 'table6_la01_la20_reproduced.csv'} / .md")
     log(f"  - {out_dir / 'table7_la01_la20_reproduced.csv'} / .md")
     log(f"  - {out_dir / 'paper_comparison_report.md'}")
+    log(f"  - {out_dir / 'plots_index.md'}")
 
 
 if __name__ == "__main__":
